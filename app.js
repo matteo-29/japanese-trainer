@@ -13,6 +13,174 @@ let todayDone = 0;
 let todayTotal = 0;
 let aktiveKategorie = null;
 
+// ---------- JLPT-Level, Häufigkeit und Abfrage-Filter ----------
+const ALLE_KATEGORIEN = 'Alle Kategorien';
+const JLPT_LEVELS = ['N5', 'N4', 'N3', 'N2', 'N1'];
+const STUFEN = ['5', '4', '3', '2', '1'];
+const FELD_JLPT = 'JLPT';
+const FELD_PRUEFUNG = 'Haeufigkeit Pruefung';
+const FELD_ALLTAG = 'Haeufigkeit Alltag';
+const SETTINGS_KEY = 'japTrainerSettings';
+const NEU_HEUTE_KEY = 'japTrainerNeuHeute';
+const DEFAULT_SETTINGS = {
+    jlpt: [...JLPT_LEVELS, 'ohne'],
+    pruefung: [...STUFEN, 'ohne'],
+    alltag: [...STUFEN, 'ohne'],
+    neuProTag: 10
+};
+const VERZEICHNIS_SEITE = 50;
+let verzeichnisLimit = VERZEICHNIS_SEITE;
+
+function loadSettings() {
+    try {
+        const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY)) || {};
+        return { ...DEFAULT_SETTINGS, ...saved };
+    } catch (e) {
+        return { ...DEFAULT_SETTINGS };
+    }
+}
+let settings = loadSettings();
+
+function saveSettings() {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+}
+
+function heuteIso() {
+    return new Date().toISOString().split('T')[0];
+}
+
+function escapeHtml(value) {
+    return String(value ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+}
+
+function getJlpt(vok) {
+    const raw = String(vok[FELD_JLPT] ?? '').trim().toUpperCase();
+    if (JLPT_LEVELS.includes(raw)) return raw;
+    if (/^[1-5]$/.test(raw)) return 'N' + raw;
+    return '';
+}
+
+function getStufe(vok, feld) {
+    const n = parseInt(vok[feld], 10);
+    return n >= 1 && n <= 5 ? String(n) : '';
+}
+
+function passtFilter(vok) {
+    return settings.jlpt.includes(getJlpt(vok) || 'ohne')
+        && settings.pruefung.includes(getStufe(vok, FELD_PRUEFUNG) || 'ohne')
+        && settings.alltag.includes(getStufe(vok, FELD_ALLTAG) || 'ohne');
+}
+
+function inAktiverKategorie(vok) {
+    return !aktiveKategorie || aktiveKategorie === ALLE_KATEGORIEN || normalizeKategorie(vok['Kategorie']) === aktiveKategorie;
+}
+
+// Ein Wort ohne "Naechste Abfrage" wurde noch nie gelernt
+function istNeu(vok) {
+    return !vok['Naechste Abfrage'];
+}
+
+function getNeuHeute() {
+    let saved = null;
+    try { saved = JSON.parse(localStorage.getItem(NEU_HEUTE_KEY)); } catch (e) { saved = null; }
+    if (!saved || saved.date !== heuteIso() || !Array.isArray(saved.rows)) saved = { date: heuteIso(), rows: [] };
+    return saved;
+}
+
+function postToScript(payload) {
+    return fetch(SCRIPT_URL, {
+        method: 'POST',
+        mode: 'no-cors',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify(payload)
+    });
+}
+
+// Holt bis zum Tageslimit neue Wörter (passend zu Filter und Kategorie) in die Abfrage
+function neueWoerterEinfuehren() {
+    const neuHeute = getNeuHeute();
+    const limit = Math.max(0, parseInt(settings.neuProTag, 10) || 0);
+    const frei = limit - neuHeute.rows.length;
+    if (frei <= 0) return 0;
+
+    const kandidaten = alleVokabeln
+        .filter(v => istNeu(v) && inAktiverKategorie(v) && passtFilter(v))
+        .sort((a, b) => (Number(getStufe(b, FELD_PRUEFUNG)) - Number(getStufe(a, FELD_PRUEFUNG)))
+            || (Number(getStufe(b, FELD_ALLTAG)) - Number(getStufe(a, FELD_ALLTAG)))
+            || (a.rowIndex - b.rowIndex))
+        .slice(0, frei);
+
+    const heute = heuteIso();
+    kandidaten.forEach(vok => {
+        vok['Naechste Abfrage'] = heute;
+        vok['Fach'] = 1;
+        neuHeute.rows.push(vok.rowIndex);
+        postToScript({ rowIndex: vok.rowIndex, fach: 1, naechsteAbfrage: heute });
+    });
+    localStorage.setItem(NEU_HEUTE_KEY, JSON.stringify(neuHeute));
+    return kandidaten.length;
+}
+
+function jlptOptions(selected = '') {
+    return `<option value="">–</option>` + JLPT_LEVELS.map(l => `<option value="${l}" ${l === selected ? 'selected' : ''}>${l}</option>`).join('');
+}
+
+function stufeOptions(selected = '') {
+    return `<option value="">–</option>` + STUFEN.map(s => `<option value="${s}" ${s === selected ? 'selected' : ''}>${s}</option>`).join('');
+}
+
+function fillLevelSelects() {
+    const set = (id, html) => { const el = document.getElementById(id); if (el) el.innerHTML = html; };
+    set('addJlpt', jlptOptions());
+    set('addPruefung', stufeOptions());
+    set('addAlltag', stufeOptions());
+    const filter = document.getElementById('verzeichnisJlpt');
+    if (filter && !filter.options.length) {
+        filter.innerHTML = '<option value="">Alle Level</option>' + JLPT_LEVELS.map(l => `<option value="${l}">${l}</option>`).join('') + '<option value="ohne">ohne Level</option>';
+    }
+}
+
+function renderFilterChips(containerId, werte, labels, key) {
+    const container = document.getElementById(containerId);
+    if (!container) return;
+    container.innerHTML = werte.map((w, i) => `
+        <label class="chip ${settings[key].includes(w) ? 'chip-on' : ''}">
+            <input type="checkbox" value="${w}" ${settings[key].includes(w) ? 'checked' : ''}>${labels[i]}
+        </label>`).join('');
+    container.querySelectorAll('input').forEach(input => {
+        input.addEventListener('change', () => {
+            settings[key] = [...container.querySelectorAll('input:checked')].map(i => i.value);
+            input.parentElement.classList.toggle('chip-on', input.checked);
+            saveSettings();
+            updateFilterInfo();
+        });
+    });
+}
+
+function renderEinstellungen() {
+    renderFilterChips('filterJlpt', [...JLPT_LEVELS, 'ohne'], [...JLPT_LEVELS, 'ohne Level'], 'jlpt');
+    const stufenLabels = ['5 sehr häufig', '4', '3', '2', '1 selten', 'ohne Angabe'];
+    renderFilterChips('filterPruefung', [...STUFEN, 'ohne'], stufenLabels, 'pruefung');
+    renderFilterChips('filterAlltag', [...STUFEN, 'ohne'], stufenLabels, 'alltag');
+    document.getElementById('neuProTag').value = settings.neuProTag;
+    updateFilterInfo();
+}
+
+function updateFilterInfo() {
+    const info = document.getElementById('filterInfo');
+    if (!info) return;
+    if (alleVokabeln.length === 0) {
+        info.textContent = 'Vokabeln werden geladen...';
+        return;
+    }
+    const passend = alleVokabeln.filter(passtFilter);
+    const neu = passend.filter(istNeu).length;
+    const heute = getNeuHeute().rows.length;
+    info.innerHTML = `Passende Wörter: <b>${passend.length}</b> von ${alleVokabeln.length}<br>`
+        + `Davon noch nie gelernt: ${neu}<br>`
+        + `Heute neu eingeführt: ${heute} von ${settings.neuProTag}`;
+}
+
 function normalizeKategorie(value) {
     const raw = (value || '').toString().trim();
     if (!raw) return 'Sonstiges';
@@ -45,12 +213,15 @@ function fillKategorieSelects() {
     if (editSelect) editSelect.innerHTML = buildKategorieOptions('Sonstiges');
 }
 
+// Zählt nur Wörter, die zum Abfrage-Filter passen
 function getKategorieCounts() {
-    const counts = Object.fromEntries(KATEGORIEN.map(k => [k, 0]));
+    const counts = Object.fromEntries([ALLE_KATEGORIEN, ...KATEGORIEN].map(k => [k, 0]));
     alleVokabeln.forEach(vok => {
+        if (!passtFilter(vok)) return;
         const kat = normalizeKategorie(vok['Kategorie']);
         if (counts[kat] === undefined) counts[kat] = 0;
         counts[kat] += 1;
+        counts[ALLE_KATEGORIEN] += 1;
     });
     return counts;
 }
@@ -59,10 +230,10 @@ function renderKategorieGrid() {
     const grid = document.getElementById('categoryGrid');
     if (!grid) return;
     const counts = getKategorieCounts();
-    grid.innerHTML = KATEGORIEN.map(k => `
+    grid.innerHTML = [ALLE_KATEGORIEN, ...KATEGORIEN].map(k => `
         <button class="category-tile" data-kategorie="${k}" type="button">
             <div class="category-title">${k}</div>
-            <div class="category-count">${counts[k] || 0} Wörter</div>
+            <div class="category-count">${counts[k] || 0} Wörter im Filter</div>
         </button>
     `).join('');
 
@@ -136,6 +307,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const viewLernen = document.getElementById('viewLernen');
     const viewFortschritt = document.getElementById('viewFortschritt');
     const viewVerzeichnis = document.getElementById('viewVerzeichnis');
+    const viewEinstellungen = document.getElementById('viewEinstellungen');
     const btnBackToMenu = document.getElementById('btnBackToMenu');
 
     function showView(view) {
@@ -143,6 +315,7 @@ document.addEventListener('DOMContentLoaded', () => {
         viewLernen.style.display = 'none';
         viewFortschritt.style.display = 'none';
         viewVerzeichnis.style.display = 'none';
+        viewEinstellungen.style.display = 'none';
         view.style.display = 'block';
         btnBackToMenu.style.display = view === viewMenu ? 'none' : 'block';
     }
@@ -168,6 +341,64 @@ document.addEventListener('DOMContentLoaded', () => {
         showView(viewVerzeichnis);
         if (alleVokabeln.length === 0) loadVocabulary().then(renderWorterverzeichnis);
         else renderWorterverzeichnis();
+    });
+
+    document.getElementById('btnEinstellungen').addEventListener('click', () => {
+        showView(viewEinstellungen);
+        renderEinstellungen();
+        if (alleVokabeln.length === 0) loadVocabulary().then(updateFilterInfo);
+    });
+
+    document.getElementById('neuProTag').addEventListener('change', (e) => {
+        const n = Math.min(50, Math.max(0, parseInt(e.target.value, 10) || 0));
+        e.target.value = n;
+        settings.neuProTag = n;
+        saveSettings();
+        updateFilterInfo();
+    });
+
+    document.getElementById('btnFilterReset').addEventListener('click', () => {
+        settings = { ...DEFAULT_SETTINGS, neuProTag: settings.neuProTag };
+        saveSettings();
+        renderEinstellungen();
+    });
+
+    let sucheTimer = null;
+    document.getElementById('verzeichnisSuche').addEventListener('input', () => {
+        clearTimeout(sucheTimer);
+        sucheTimer = setTimeout(() => renderWorterverzeichnis(), 250);
+    });
+    document.getElementById('verzeichnisJlpt').addEventListener('change', () => renderWorterverzeichnis());
+    document.getElementById('btnMehrWoerter').addEventListener('click', () => {
+        verzeichnisLimit += VERZEICHNIS_SEITE;
+        renderWorterverzeichnis(false);
+    });
+
+    // JLPT-Level und Häufigkeit direkt in der Liste ändern
+    document.getElementById('worterListe').addEventListener('change', (e) => {
+        const select = e.target.closest('select[data-feld]');
+        if (!select) return;
+        const card = select.closest('[data-row]');
+        const rowIndex = parseInt(card.dataset.row, 10);
+        const vok = alleVokabeln.find(v => v.rowIndex === rowIndex);
+        if (!vok) return;
+        vok[select.dataset.feld] = select.value;
+        const status = card.querySelector('.level-status');
+        status.textContent = 'Speichere...';
+        status.style.color = 'var(--text-muted)';
+        postToScript({
+            action: 'setLevels',
+            rowIndex,
+            jlpt: getJlpt(vok),
+            haeufigkeitPruefung: getStufe(vok, FELD_PRUEFUNG),
+            haeufigkeitAlltag: getStufe(vok, FELD_ALLTAG)
+        }).then(() => {
+            status.textContent = 'Gespeichert';
+            status.style.color = 'var(--success)';
+        }).catch(() => {
+            status.textContent = 'Fehler beim Speichern';
+            status.style.color = 'var(--danger)';
+        });
     });
 
     let startY = 0;
@@ -211,6 +442,8 @@ document.addEventListener('DOMContentLoaded', () => {
                     renderFortschrittChart();
                 } else if (document.getElementById('viewLernen').style.display === 'block') {
                     prepareLearningStart();
+                } else if (document.getElementById('viewEinstellungen').style.display === 'block') {
+                    updateFilterInfo();
                 }
                 setTimeout(() => { ptrContainer.style.height = '0px'; }, 500);
             });
@@ -280,6 +513,9 @@ ${loesung}`;
         let furigana = document.getElementById('addFurigana').value.trim();
         let deutsch = document.getElementById('addDeutsch').value.trim();
         let kategorie = normalizeKategorie(document.getElementById('addKategorie').value);
+        let jlpt = document.getElementById('addJlpt').value;
+        let haeufigkeitPruefung = document.getElementById('addPruefung').value;
+        let haeufigkeitAlltag = document.getElementById('addAlltag').value;
 
         if (!deutsch || (!kanji && !furigana)) {
             document.getElementById('addFeedback').innerText = 'Bitte füllen Sie die Bedeutung und mindestens Kanji/Kana aus!';
@@ -291,18 +527,14 @@ ${loesung}`;
         btn.innerText = 'Speichere...';
         btn.disabled = true;
 
-        fetch(SCRIPT_URL, {
-            method: 'POST',
-            mode: 'no-cors',
-            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-            body: JSON.stringify({ action: 'addWord', kanji, furigana, deutsch, kategorie })
-        }).then(() => {
+        postToScript({ action: 'addWord', kanji, furigana, deutsch, kategorie, jlpt, haeufigkeitPruefung, haeufigkeitAlltag }).then(() => {
             document.getElementById('addFeedback').innerText = 'Erfolgreich hinzugefügt!';
             document.getElementById('addFeedback').style.color = 'var(--success)';
             document.getElementById('addKanji').value = '';
             document.getElementById('addFurigana').value = '';
             document.getElementById('addDeutsch').value = '';
             document.getElementById('addKategorie').value = 'Sonstiges';
+            fillLevelSelects();
             setTimeout(() => {
                 document.getElementById('addFeedback').innerText = '';
                 loadVocabulary().then(renderWorterverzeichnis);
@@ -325,17 +557,15 @@ ${loesung}`;
             kanji: document.getElementById('editKanji').value.trim(),
             furigana: document.getElementById('editFurigana').value.trim(),
             deutsch: document.getElementById('editDeutsch').value.trim(),
-            kategorie: normalizeKategorie(document.getElementById('editKategorie').value)
+            kategorie: normalizeKategorie(document.getElementById('editKategorie').value),
+            jlpt: document.getElementById('editJlpt').value,
+            haeufigkeitPruefung: document.getElementById('editPruefung').value,
+            haeufigkeitAlltag: document.getElementById('editAlltag').value
         };
 
         document.getElementById('btnSaveEdit').innerText = 'Speichere...';
 
-        fetch(SCRIPT_URL, {
-            method: 'POST',
-            mode: 'no-cors',
-            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-            body: JSON.stringify(payload)
-        }).then(() => {
+        postToScript(payload).then(() => {
             document.getElementById('modalEdit').style.display = 'none';
             document.getElementById('btnSaveEdit').innerText = 'Speichern';
             loadVocabulary().then(renderWorterverzeichnis);
@@ -360,10 +590,14 @@ ${loesung}`;
         document.getElementById('editFurigana').value = vok['Furigana'] || '';
         document.getElementById('editDeutsch').value = vok['Deutsch'] || '';
         document.getElementById('editKategorie').innerHTML = buildKategorieOptions(normalizeKategorie(vok['Kategorie']));
+        document.getElementById('editJlpt').innerHTML = jlptOptions(getJlpt(vok));
+        document.getElementById('editPruefung').innerHTML = stufeOptions(getStufe(vok, FELD_PRUEFUNG));
+        document.getElementById('editAlltag').innerHTML = stufeOptions(getStufe(vok, FELD_ALLTAG));
         document.getElementById('modalEdit').style.display = 'block';
     };
 
     fillKategorieSelects();
+    fillLevelSelects();
     loadVocabulary();
 });
 
@@ -445,8 +679,10 @@ function vokabeltrainerStarten() {
     heute.setHours(0,0,0,0);
     faelligeAufgaben = [];
 
+    neueWoerterEinfuehren();
+
     alleVokabeln.forEach(vok => {
-        if (aktiveKategorie && normalizeKategorie(vok['Kategorie']) !== aktiveKategorie) return;
+        if (!inAktiverKategorie(vok) || !passtFilter(vok)) return;
 
         let letztesTrainingStr = vok['Datum des letzten Trainings'] || vok['Letztes Training'];
         if (letztesTrainingStr) {
@@ -478,7 +714,7 @@ function vokabeltrainerStarten() {
     if (faelligeAufgaben.length === 0) {
         document.getElementById('trainerApp').style.display = 'none';
         document.getElementById('loadingMsg').style.display = 'block';
-        document.getElementById('loadingMsg').innerHTML = `<b>Keine fälligen Wörter</b><br>In der Kategorie ${aktiveKategorie} ist heute nichts offen.`;
+        document.getElementById('loadingMsg').innerHTML = `<b>Keine fälligen Wörter</b><br>In ${aktiveKategorie} ist mit dem aktuellen Filter heute nichts offen.<br><span style="font-size: 14px; color: var(--text-muted);">Filter und neue Wörter pro Tag lassen sich unter ⚙️ Einstellungen ändern.</span>`;
         return;
     }
 
@@ -579,8 +815,10 @@ function renderFortschrittChart() {
     const chartContainer = document.getElementById('chartContainer');
     chartContainer.innerHTML = '';
     let levelCounts = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+    let nochNichtGelernt = 0;
 
     alleVokabeln.forEach(vok => {
+        if (istNeu(vok)) { nochNichtGelernt++; return; }
         let fach = parseInt(vok['Fach']) || 1;
         if (levelCounts[fach] !== undefined) levelCounts[fach]++;
     });
@@ -599,36 +837,53 @@ function renderFortschrittChart() {
                 <div style="width: 40px; text-align: right; font-size: 14px; color: var(--text-muted);">${count}</div>
             </div>`;
     }
+    chartContainer.innerHTML += `<div style="font-size: 14px; color: var(--text-muted); margin-top: 10px;">Noch nicht gelernt: ${nochNichtGelernt} Wörter</div>`;
 }
 
-function renderWorterverzeichnis() {
+function getVerzeichnisTreffer() {
+    const suche = (document.getElementById('verzeichnisSuche').value || '').trim().toLowerCase();
+    const jlptFilter = document.getElementById('verzeichnisJlpt').value;
+    return [...alleVokabeln].reverse().filter(vok => {
+        if (jlptFilter && (getJlpt(vok) || 'ohne') !== jlptFilter) return false;
+        if (!suche) return true;
+        return [vok['Kanji'], vok['Furigana'], vok['Deutsch']].some(f => String(f ?? '').toLowerCase().includes(suche));
+    });
+}
+
+// Zeigt die Liste seitenweise an, damit auch mehrere tausend Wörter flüssig bleiben
+function renderWorterverzeichnis(reset = true) {
     const container = document.getElementById('worterListe');
     const loadingSpinner = document.getElementById('loadingVerzeichnis');
+    const btnMehr = document.getElementById('btnMehrWoerter');
+    if (reset) verzeichnisLimit = VERZEICHNIS_SEITE;
 
-    container.style.display = 'none';
-    if (loadingSpinner) loadingSpinner.style.display = 'block';
-    container.innerHTML = '';
+    const treffer = getVerzeichnisTreffer();
+    document.getElementById('verzeichnisAnzahl').textContent = `(${treffer.length})`;
 
-    setTimeout(() => {
-        [...alleVokabeln].reverse().forEach(vok => {
-            let div = document.createElement('div');
-            div.className = 'card';
-            div.style.margin = '10px 0';
-            div.innerHTML = `
-                <div style="font-size: 18px; font-weight: bold; margin-bottom: 5px;">${vok['Deutsch'] || '-'}</div>
+    container.innerHTML = treffer.slice(0, verzeichnisLimit).map(vok => {
+        const row = Number(vok.rowIndex);
+        return `
+            <div class="card" style="margin: 10px 0;" data-row="${row}">
+                <div style="font-size: 18px; font-weight: bold; margin-bottom: 5px;">${escapeHtml(vok['Deutsch'] || '-')}${istNeu(vok) ? '<span class="badge-neu">noch nicht gelernt</span>' : ''}</div>
                 <div style="color: var(--text-muted); margin-bottom: 8px; font-size: 14px;">
-                    Kanji: ${vok['Kanji'] || '-'} | Kana: ${vok['Furigana'] || '-'}
+                    Kanji: ${escapeHtml(vok['Kanji'] || '-')} | Kana: ${escapeHtml(vok['Furigana'] || '-')}
                 </div>
-                <div style="color: var(--text-muted); margin-bottom: 15px; font-size: 14px;">Kategorie: ${normalizeKategorie(vok['Kategorie'])}</div>
+                <div style="color: var(--text-muted); margin-bottom: 10px; font-size: 14px;">Kategorie: ${escapeHtml(normalizeKategorie(vok['Kategorie']))}</div>
+                <div class="level-row">
+                    <label>JLPT<select data-feld="${FELD_JLPT}">${jlptOptions(getJlpt(vok))}</select></label>
+                    <label>Prüfung<select data-feld="${FELD_PRUEFUNG}">${stufeOptions(getStufe(vok, FELD_PRUEFUNG))}</select></label>
+                    <label>Alltag<select data-feld="${FELD_ALLTAG}">${stufeOptions(getStufe(vok, FELD_ALLTAG))}</select></label>
+                </div>
+                <div class="level-status" style="font-size: 12px; min-height: 16px; margin: -6px 0 8px;"></div>
                 <div style="display: flex; gap: 10px;">
-                    <button onclick="openEditModal(${vok.rowIndex})" class="btn-secondary" style="margin: 0; padding: 10px;">✏️ Ändern</button>
-                    <button onclick="deleteWord(${vok.rowIndex})" class="btn-secondary" style="margin: 0; padding: 10px; background: #FEE2E2; color: var(--danger);">🗑️ Löschen</button>
+                    <button onclick="openEditModal(${row})" class="btn-secondary" style="margin: 0; padding: 10px;">✏️ Ändern</button>
+                    <button onclick="deleteWord(${row})" class="btn-secondary" style="margin: 0; padding: 10px; background: #FEE2E2; color: var(--danger);">🗑️ Löschen</button>
                 </div>
-            `;
-            container.appendChild(div);
-        });
+            </div>`;
+    }).join('');
 
-        if (loadingSpinner) loadingSpinner.style.display = 'none';
-        container.style.display = 'block';
-    }, 50);
+    btnMehr.style.display = treffer.length > verzeichnisLimit ? 'block' : 'none';
+    btnMehr.textContent = `Weitere anzeigen (${Math.max(0, treffer.length - verzeichnisLimit)} übrig)`;
+    if (loadingSpinner) loadingSpinner.style.display = 'none';
+    container.style.display = 'block';
 }

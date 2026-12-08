@@ -60,6 +60,26 @@
         .category-count { font-size: 13px; color: var(--text-muted); }
         .category-active { margin: 0 15px 10px; font-size: 14px; color: var(--text-muted); }
         @media (min-width: 768px) { .category-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+
+        /* Einstellungen und Filter */
+        input[type="number"], input[type="search"] { width: 100%; padding: 12px; margin-bottom: 10px; border: 1px solid #D1D5DB; border-radius: 8px; box-sizing: border-box; font-size: 16px; background: #F9FAFB; }
+        input[type="number"]:focus, input[type="search"]:focus { outline: none; border-color: var(--primary); }
+        .filter-group { margin-bottom: 18px; }
+        .filter-label { display: block; font-weight: 700; margin-bottom: 4px; }
+        .hint { font-size: 13px; color: var(--text-muted); margin: 0 0 8px; }
+        .chip-row { display: flex; flex-wrap: wrap; gap: 8px; }
+        .chip { display: inline-flex; align-items: center; padding: 8px 12px; border: 1px solid #D1D5DB; border-radius: 9999px; background: #F9FAFB; font-size: 14px; cursor: pointer; user-select: none; }
+        .chip input { display: none; }
+        .chip.chip-on { background: var(--primary); border-color: var(--primary); color: white; }
+        .filter-info { font-size: 14px; color: var(--text-muted); background: #F3F4F6; border-radius: 8px; padding: 10px; margin-bottom: 12px; }
+        .level-row { display: flex; gap: 8px; margin-bottom: 12px; }
+        .level-row label { flex: 1; font-size: 12px; color: var(--text-muted); }
+        .level-row select { margin: 2px 0 0; padding: 8px; font-size: 14px; }
+        .badge-neu { display: inline-block; font-size: 12px; background: #FEF3C7; color: #92400E; border-radius: 6px; padding: 2px 6px; margin-left: 6px; vertical-align: middle; }
+        .verzeichnis-tools { display: flex; gap: 8px; padding: 0 15px; }
+        .verzeichnis-tools input { flex: 2; }
+        .verzeichnis-tools select { flex: 1; }
+        .modal-content { max-height: 80vh; overflow-y: auto; box-sizing: border-box; }
     </style>
 </head>
 <body>
@@ -80,6 +100,7 @@
     <button id="btnStartLernen" class="btn-primary" style="padding: 20px; font-size: 18px;">▶️ Start</button>
     <button id="btnLernfortschritt" class="btn-secondary" style="padding: 20px; font-size: 18px;">📊 Lernfortschritt</button>
     <button id="btnWorterverzeichnis" class="btn-secondary" style="padding: 20px; font-size: 18px;">📖 Wörterverzeichnis</button>
+    <button id="btnEinstellungen" class="btn-secondary" style="padding: 20px; font-size: 18px;">⚙️ Einstellungen</button>
     
     <button id="btnInstall" class="btn-install">📱 App installieren</button>
 </div>
@@ -145,10 +166,19 @@
         <input type="text" id="addFurigana" placeholder="Kana (optional)">
         <input type="text" id="addDeutsch" placeholder="Bedeutung (Pflicht)">
         <select id="addKategorie"></select>
+        <div class="level-row">
+            <label>JLPT<select id="addJlpt"></select></label>
+            <label>Prüfung<select id="addPruefung"></select></label>
+            <label>Alltag<select id="addAlltag"></select></label>
+        </div>
         <p id="addFeedback" style="font-weight: bold; min-height: 20px; font-size: 14px;"></p>
         <button class="btn-primary" id="btnSubmitWord">Zur Liste hinzufügen</button>
     </div>
-    <h3 style="padding: 0 15px;">Gespeicherte Vokabeln</h3>
+    <h3 style="padding: 0 15px;">Gespeicherte Vokabeln <span id="verzeichnisAnzahl" style="font-weight: normal; font-size: 14px; color: var(--text-muted);"></span></h3>
+    <div class="verzeichnis-tools">
+        <input type="search" id="verzeichnisSuche" placeholder="Suchen (Kanji, Kana, Deutsch)">
+        <select id="verzeichnisJlpt"></select>
+    </div>
     
     <!-- Ladekreis für das Wörterverzeichnis -->
     <div id="loadingVerzeichnis" style="text-align: center; margin-top: 30px;">
@@ -158,6 +188,43 @@
 
     <!-- Liste -->
     <div id="worterListe" style="display: none;"></div>
+    <div style="padding: 0 15px;">
+        <button class="btn-secondary" id="btnMehrWoerter" style="display: none;">Weitere anzeigen</button>
+    </div>
+</div>
+
+<!-- EINSTELLUNGEN -->
+<div id="viewEinstellungen" style="display: none; padding: 10px;">
+    <div class="card">
+        <h3 style="margin-top: 0;">Abfrage-Filter</h3>
+        <p class="hint">Abgefragt werden nur Wörter, die zu allen drei Filtern passen. Änderungen werden sofort gespeichert.</p>
+
+        <div class="filter-group">
+            <span class="filter-label">JLPT-Level</span>
+            <div class="chip-row" id="filterJlpt"></div>
+        </div>
+
+        <div class="filter-group">
+            <span class="filter-label">Häufigkeit in JLPT-Prüfungen</span>
+            <p class="hint">Wie oft das Wort in den 32 N2-Prüfungen (2010–2026) vorkam: 5 = in mind. 20 Prüfungen, 4 = 10–19, 3 = 5–9, 2 = 3–4, 1 = höchstens 2.</p>
+            <div class="chip-row" id="filterPruefung"></div>
+        </div>
+
+        <div class="filter-group">
+            <span class="filter-label">Häufigkeit im Alltag</span>
+            <p class="hint">Nach den Häufigkeitsangaben im Wörterbuch JMdict (Zeitungstexte): 5 = sehr häufig (ca. die 3.000 häufigsten Wörter) bis 1 = selten oder ohne Angabe.</p>
+            <div class="chip-row" id="filterAlltag"></div>
+        </div>
+
+        <div class="filter-group">
+            <label class="filter-label" for="neuProTag">Neue Wörter pro Tag</label>
+            <p class="hint">So viele noch nie gelernte Wörter kommen pro Tag neu in die Abfrage. Die häufigsten Prüfungswörter zuerst.</p>
+            <input type="number" id="neuProTag" min="0" max="50" step="1">
+        </div>
+
+        <div class="filter-info" id="filterInfo"></div>
+        <button class="btn-secondary" id="btnFilterReset">Filter zurücksetzen</button>
+    </div>
 </div>
 
 <!-- MODAL: AUSWERTUNG -->
@@ -182,6 +249,11 @@
         <input type="text" id="editFurigana" placeholder="Kana">
         <input type="text" id="editDeutsch" placeholder="Bedeutung">
         <select id="editKategorie"></select>
+        <div class="level-row" style="text-align: left;">
+            <label>JLPT<select id="editJlpt"></select></label>
+            <label>Prüfung<select id="editPruefung"></select></label>
+            <label>Alltag<select id="editAlltag"></select></label>
+        </div>
         <div style="display: flex; gap: 10px; margin-top: 15px;">
             <button class="btn-primary" id="btnSaveEdit" style="flex: 1;">Speichern</button>
             <button class="btn-secondary" id="btnCancelEdit" style="flex: 1;">Abbrechen</button>
