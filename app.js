@@ -9,8 +9,6 @@ let vokabelIndex = 0;
 let aktuelleZeile = 0;
 let richtung = 0;
 let loesung = "";
-let todayDone = 0;
-let todayTotal = 0;
 let aktiveKategorie = null;
 
 // ---------- JLPT-Level, Häufigkeit und Abfrage-Filter ----------
@@ -45,8 +43,15 @@ function saveSettings() {
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
 }
 
+// Datum in der Zeitzone des Geräts. toISOString() liefert UTC und wäre in Japan
+// bis 9 Uhr morgens noch der Vortag.
+function lokalesDatum(date) {
+    const pad = n => String(n).padStart(2, '0');
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
 function heuteIso() {
-    return new Date().toISOString().split('T')[0];
+    return lokalesDatum(new Date());
 }
 
 function escapeHtml(value) {
@@ -454,7 +459,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     document.getElementById('btnCheck').addEventListener('click', function() {
         if (richtung === 0) {
-            document.getElementById('modalLoesung').innerText = loesung;
+            setzeUmbrechbarenText(document.getElementById('modalLoesung'), loesung);
             document.getElementById('modalAuswertung').style.display = 'block';
         } else {
             if (this.innerText === 'Weiter') {
@@ -643,40 +648,55 @@ async function loadVocabulary(forLearning = false) {
     }
 }
 
+// Datum als "JJJJ-MM-TT" aus Sheet-Werten (auch falls noch eine Uhrzeit dranhängt)
+function datumTeil(value) {
+    return String(value ?? '').slice(0, 10);
+}
+
+function istErledigtStatus(status) {
+    const n = Number(status);
+    return n === 1 || n === 3;
+}
+
+// Wie viele der zwei Richtungen eines Wortes heute erledigt bzw. noch offen sind.
+// Wird direkt aus den Wortdaten berechnet, damit der Balken nach Neuladen,
+// Kategoriewechsel und auf anderen Geräten denselben Stand zeigt.
+function tagesAufgaben(vok, heute) {
+    const trainiertHeute = datumTeil(vok['Datum des letzten Trainings']) === heute;
+    const naechste = datumTeil(vok['Naechste Abfrage']);
+    const faellig = naechste !== '' && naechste <= heute;
+    if (!trainiertHeute) return { erledigt: 0, offen: faellig ? 2 : 0 };
+    const s0 = vok['Status JA-->DE'];
+    const s1 = vok['Status DE-->JA'];
+    // Beide Richtungen heute abgeschlossen: Status geleert, nächste Abfrage in der Zukunft
+    if (!s0 && !s1 && naechste > heute) return { erledigt: 2, offen: 0 };
+    const erledigt = (istErledigtStatus(s0) ? 1 : 0) + (istErledigtStatus(s1) ? 1 : 0);
+    return { erledigt, offen: faellig ? 2 - erledigt : 0 };
+}
+
+function berechneTagesfortschritt() {
+    const heute = heuteIso();
+    let erledigt = 0;
+    let offen = 0;
+    alleVokabeln.forEach(vok => {
+        if (!inAktiverKategorie(vok) || !passtFilter(vok)) return;
+        const a = tagesAufgaben(vok, heute);
+        erledigt += a.erledigt;
+        offen += a.offen;
+    });
+    return { erledigt, offen, gesamt: erledigt + offen };
+}
+
 function updateDailyProgress() {
-    const today = new Date().toISOString().split('T')[0];
-    let savedProgress = JSON.parse(localStorage.getItem('japTrainerProgress')) || { date: '', done: 0, total: 0, kategorie: '' };
-    const categoryKey = aktiveKategorie || 'alle';
-
-    if (savedProgress.date !== today || savedProgress.kategorie !== categoryKey) {
-        savedProgress = { date: today, done: 0, total: todayTotal, kategorie: categoryKey };
-    }
-
-    if (todayDone > savedProgress.done) {
-        savedProgress.done = todayDone;
-        savedProgress.total = todayTotal;
-        localStorage.setItem('japTrainerProgress', JSON.stringify(savedProgress));
-    } else {
-        todayDone = savedProgress.done;
-    }
-
-    const percent = todayTotal > 0 ? Math.round((todayDone / todayTotal) * 100) : 0;
+    const { erledigt, gesamt } = berechneTagesfortschritt();
+    const percent = gesamt > 0 ? Math.round((erledigt / gesamt) * 100) : 0;
     document.getElementById('dailyProgressContainer').style.display = 'block';
-    document.getElementById('dailyProgressText').innerText = percent + '%';
+    document.getElementById('dailyProgressText').innerText = `${percent}% (${erledigt}/${gesamt})`;
     document.getElementById('dailyProgressFill').style.width = percent + '%';
 }
 
-function resetDailyProgress() {
-    const today = new Date().toISOString().split('T')[0];
-    const categoryKey = aktiveKategorie || 'alle';
-    let savedProgress = JSON.parse(localStorage.getItem('japTrainerProgress')) || { date: '', done: 0, kategorie: '' };
-    todayDone = (savedProgress.date === today && savedProgress.kategorie === categoryKey) ? savedProgress.done : 0;
-    updateDailyProgress();
-}
-
 function vokabeltrainerStarten() {
-    let heute = new Date();
-    heute.setHours(0,0,0,0);
+    const heute = heuteIso();
     faelligeAufgaben = [];
 
     neueWoerterEinfuehren();
@@ -684,29 +704,21 @@ function vokabeltrainerStarten() {
     alleVokabeln.forEach(vok => {
         if (!inAktiverKategorie(vok) || !passtFilter(vok)) return;
 
-        let letztesTrainingStr = vok['Datum des letzten Trainings'] || vok['Letztes Training'];
-        if (letztesTrainingStr) {
-            if (new Date(letztesTrainingStr) < heute) {
-                vok['Status JA-->DE'] = '';
-                vok['Status DE-->JA'] = '';
-                vok['Datum des letzten Trainings'] = '';
-            }
+        // Halb gelernte Wörter von einem früheren Tag beginnen wieder von vorn
+        const letztesTraining = datumTeil(vok['Datum des letzten Trainings'] || vok['Letztes Training']);
+        if (letztesTraining && letztesTraining < heute) {
+            vok['Status JA-->DE'] = '';
+            vok['Status DE-->JA'] = '';
+            vok['Datum des letzten Trainings'] = '';
         }
-        let abfrageDatumStr = vok['Naechste Abfrage'];
-        if (abfrageDatumStr) {
-            let abfrageDatum = new Date(abfrageDatumStr);
-            abfrageDatum.setHours(0,0,0,0);
-            if (abfrageDatum <= heute) {
-                let stat0 = vok['Status JA-->DE'];
-                let stat1 = vok['Status DE-->JA'];
-                if (stat0 !== 1 && stat0 !== 3) faelligeAufgaben.push({ row: vok.rowIndex, dir: 0, data: vok });
-                if (stat1 !== 1 && stat1 !== 3) faelligeAufgaben.push({ row: vok.rowIndex, dir: 1, data: vok });
-            }
+        const naechste = datumTeil(vok['Naechste Abfrage']);
+        if (naechste && naechste <= heute) {
+            if (!istErledigtStatus(vok['Status JA-->DE'])) faelligeAufgaben.push({ row: vok.rowIndex, dir: 0, data: vok });
+            if (!istErledigtStatus(vok['Status DE-->JA'])) faelligeAufgaben.push({ row: vok.rowIndex, dir: 1, data: vok });
         }
     });
 
-    todayTotal = faelligeAufgaben.length + todayDone;
-    resetDailyProgress();
+    updateDailyProgress();
 
     document.getElementById('categorySelection').style.display = 'none';
     updateActiveCategoryLabel();
@@ -729,11 +741,46 @@ function vokabeltrainerStarten() {
     naechsteVokabel();
 }
 
+// Schreibt Text so in ein Element, dass nach jedem "/" ein Zeilenumbruch möglich ist
+function setzeUmbrechbarenText(el, text) {
+    el.textContent = '';
+    String(text ?? '').split('/').forEach((teil, i, teile) => {
+        el.appendChild(document.createTextNode(i < teile.length - 1 ? teil + '/' : teil));
+        if (i < teile.length - 1) el.appendChild(document.createElement('wbr'));
+    });
+}
+
+let messCanvas = null;
+
+// Zeigt das abgefragte Wort. Die Schrift wird so weit verkleinert (48 bis 22 px), dass das
+// längste Wort in eine Zeile passt. Ist es selbst dann zu lang, trennt das CSS es.
+function zeigeFrage(text) {
+    const el = document.getElementById('kanji');
+    setzeUmbrechbarenText(el, text);
+    el.style.fontSize = '';
+    const breite = el.clientWidth;
+    if (!breite) return;
+    const stil = getComputedStyle(el);
+    messCanvas = messCanvas || document.createElement('canvas');
+    const ctx = messCanvas.getContext('2d');
+    const woerter = String(text ?? '').split(/\s+/).flatMap(w => w.split(/(?<=[\/\-、,])/)).filter(Boolean);
+    let groesse = parseInt(stil.fontSize, 10) || 48;
+    const breitestes = () => {
+        ctx.font = `${stil.fontWeight} ${groesse}px ${stil.fontFamily}`;
+        return Math.max(0, ...woerter.map(w => ctx.measureText(w).width));
+    };
+    while (groesse > 22 && breitestes() > breite) groesse -= 2;
+    el.style.fontSize = groesse + 'px';
+}
+
 function naechsteVokabel() {
     if (vokabelIndex >= faelligeAufgaben.length) {
         document.getElementById('trainerApp').style.display = 'none';
         document.getElementById('loadingMsg').style.display = 'block';
-        document.getElementById('loadingMsg').innerHTML = `<b>Fertig!</b><br>Alle fälligen Aufgaben in ${aktiveKategorie} gelernt!`;
+        const { offen } = berechneTagesfortschritt();
+        document.getElementById('loadingMsg').innerHTML = offen > 0
+            ? `<b>Runde beendet</b><br>${offen} übersprungene Aufgaben in ${aktiveKategorie} sind noch offen.<br><span style="font-size: 14px; color: var(--text-muted);">Kategorie erneut wählen, um sie zu lernen.</span>`
+            : `<b>Fertig!</b><br>Alle fälligen Aufgaben in ${aktiveKategorie} gelernt!`;
         return;
     }
 
@@ -751,12 +798,12 @@ function naechsteVokabel() {
     document.getElementById('btnCheck').innerText = 'Prüfen';
 
     if (richtung === 0) {
-        document.getElementById('kanji').innerText = vok['Kanji'] || vok['Furigana'];
+        zeigeFrage(vok['Kanji'] || vok['Furigana']);
         loesung = vok['Deutsch'];
         document.getElementById('btnCheck').innerText = 'Antwort aufdecken';
         document.getElementById('btnFurigana').style.display = vok['Kanji'] && vok['Furigana'] ? 'inline-block' : 'none';
     } else {
-        document.getElementById('kanji').innerText = vok['Deutsch'];
+        zeigeFrage(vok['Deutsch']);
         loesung = vok['Kanji'] || vok['Furigana'];
         document.getElementById('translation').style.display = 'block';
         document.getElementById('translation').placeholder = 'Japanisch eingeben...';
@@ -771,20 +818,18 @@ function verarbeiteAntwort(warRichtig) {
 
     if (warRichtig) {
         if (!aktuellerStatus) vok[statusFeld] = 1;
-        else if (aktuellerStatus === 2) vok[statusFeld] = 3;
-        todayDone++;
-        updateDailyProgress();
+        else if (Number(aktuellerStatus) === 2) vok[statusFeld] = 3;
     } else {
         if (!aktuellerStatus) vok[statusFeld] = 2;
         faelligeAufgaben.push({ row: aktuelleZeile, dir: richtung, data: vok });
     }
 
-    vok['Datum des letzten Trainings'] = new Date().toISOString().split('T')[0];
-    let stat0 = vok['Status JA-->DE'];
-    let stat1 = vok['Status DE-->JA'];
+    vok['Datum des letzten Trainings'] = heuteIso();
+    let stat0 = Number(vok['Status JA-->DE']) || '';
+    let stat1 = Number(vok['Status DE-->JA']) || '';
     let updates = { rowIndex: aktuelleZeile, statusJA: stat0, statusDE: stat1, letztesTraining: vok['Datum des letzten Trainings'] };
 
-    if ((stat0 === 1 || stat0 === 3) && (stat1 === 1 || stat1 === 3)) {
+    if (istErledigtStatus(stat0) && istErledigtStatus(stat1)) {
         let fach = parseInt(vok['Fach']) || 1;
         if (stat0 === 1 && stat1 === 1) { if (fach < 5) fach++; }
         else { if (fach > 1) fach--; }
@@ -794,18 +839,20 @@ function verarbeiteAntwort(warRichtig) {
         neuesDatum.setDate(neuesDatum.getDate() + tage);
 
         updates.fach = fach;
-        updates.naechsteAbfrage = neuesDatum.toISOString().split('T')[0];
+        updates.naechsteAbfrage = lokalesDatum(neuesDatum);
         updates.statusJA = '';
         updates.statusDE = '';
-        updates.letztesTraining = '';
+        // Das Trainingsdatum bleibt stehen, damit der Tagesfortschritt das Wort als heute erledigt erkennt
+
+        // Auch lokal übernehmen, sonst stimmt der Stand bis zum nächsten Laden nicht
+        vok['Fach'] = fach;
+        vok['Naechste Abfrage'] = updates.naechsteAbfrage;
+        vok['Status JA-->DE'] = '';
+        vok['Status DE-->JA'] = '';
     }
 
-    fetch(SCRIPT_URL, {
-        method: 'POST',
-        mode: 'no-cors',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify(updates)
-    });
+    postToScript(updates);
+    updateDailyProgress();
 
     vokabelIndex++;
     naechsteVokabel();

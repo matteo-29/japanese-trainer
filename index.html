@@ -36,7 +36,9 @@
         input[type="text"]:focus { outline: none; border-color: var(--primary); }
         
         #furigana { font-size: 14px; color: var(--text-muted); text-align: center; min-height: 20px; margin-bottom: 5px; }
-        #kanji { font-size: 48px; text-align: center; margin-bottom: 20px; font-weight: bold; }
+        #kanji { font-size: 48px; text-align: center; margin-bottom: 20px; font-weight: bold; line-height: 1.2; }
+        /* Lange Wörter umbrechen: zuerst nach "/" und per Silbentrennung, notfalls an beliebiger Stelle */
+        #kanji, #modalLoesung, #feedback, .card { overflow-wrap: anywhere; -webkit-hyphens: auto; hyphens: auto; }
         
         /* Modal Styles */
         .modal { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.5); z-index: 1000; }
