@@ -773,6 +773,21 @@ function zeigeFrage(text) {
     el.style.fontSize = groesse + 'px';
 }
 
+// Balkensymbol (wie Empfangsanzeige): 5 Balken, davon "stufe" gefüllt
+function zeigeHaeufigkeit(id, name, stufe) {
+    const box = document.getElementById(id);
+    const n = Number(stufe) || 0;
+    box.querySelector('.bars').innerHTML = [1, 2, 3, 4, 5]
+        .map(i => `<i class="${i <= n ? 'on' : ''}" style="height: ${i * 20}%;"></i>`).join('');
+    box.title = n ? `Häufigkeit ${name}: ${n} von 5` : `Häufigkeit ${name}: keine Angabe`;
+}
+
+function zeigeWortInfo(vok) {
+    document.getElementById('frageJlpt').textContent = getJlpt(vok) || '–';
+    zeigeHaeufigkeit('frageFreqPruefung', 'in JLPT-Prüfungen', getStufe(vok, FELD_PRUEFUNG));
+    zeigeHaeufigkeit('frageFreqAlltag', 'im Alltag', getStufe(vok, FELD_ALLTAG));
+}
+
 function naechsteVokabel() {
     if (vokabelIndex >= faelligeAufgaben.length) {
         document.getElementById('trainerApp').style.display = 'none';
@@ -789,6 +804,7 @@ function naechsteVokabel() {
     richtung = aufgabe.dir;
     let vok = aufgabe.data;
 
+    zeigeWortInfo(vok);
     document.getElementById('feedback').innerText = '';
     document.getElementById('translation').value = '';
     document.getElementById('furigana').innerText = '';

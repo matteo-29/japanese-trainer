@@ -82,6 +82,16 @@
         .verzeichnis-tools input { flex: 2; }
         .verzeichnis-tools select { flex: 1; }
         .modal-content { max-height: 80vh; overflow-y: auto; box-sizing: border-box; }
+
+        /* JLPT-Level und Häufigkeit in der Abfragekarte */
+        .frage-meta { display: flex; justify-content: space-between; align-items: center; min-height: 26px; margin: -6px -4px 4px; }
+        #frageJlpt { font-size: 20px; font-weight: 800; color: var(--text-main); }
+        .freq-group { display: flex; gap: 14px; }
+        .freq { display: flex; align-items: flex-end; gap: 5px; }
+        .freq-label { font-size: 11px; color: var(--text-muted); line-height: 1; }
+        .bars { display: inline-flex; align-items: flex-end; gap: 2px; height: 20px; }
+        .bars i { display: block; width: 4px; background: #D1D5DB; border-radius: 1px; }
+        .bars i.on { background: var(--text-main); }
     </style>
 </head>
 <body>
@@ -129,6 +139,13 @@
 	<p id="activeCategoryLabel" class="category-active" style="display: none;"></p>
 	
     <div class="card" id="trainerApp" style="display: none;">
+        <div class="frage-meta">
+            <span id="frageJlpt"></span>
+            <div class="freq-group">
+                <div class="freq" id="frageFreqPruefung"><span class="freq-label">Prüfung</span><span class="bars"></span></div>
+                <div class="freq" id="frageFreqAlltag"><span class="freq-label">Alltag</span><span class="bars"></span></div>
+            </div>
+        </div>
         <div id="furigana"></div>
         <div id="kanji"></div>
         

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'jap-trainer-v13'; // Versionsnummer erhöht!
+const CACHE_NAME = 'jap-trainer-v14'; // Versionsnummer erhöht!
 const urlsToCache = [
   './',
   './index.html',
